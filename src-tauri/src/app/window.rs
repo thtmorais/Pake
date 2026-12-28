@@ -1696,23 +1696,11 @@ fn build_window(
 
     // Every webview is built here, so every one can be asked for the camera and microphone.
     #[cfg(target_os = "linux")]
-    {
-        let permission_store = (!window_config.incognito)
-            .then(|| {
-                app.path()
-                    .app_data_dir()
-                    .ok()
-                    .map(|directory| directory.join(crate::app::media_permission::STORE_FILE))
-            })
-            .flatten();
-        if let Err(error) = window.with_webview(move |webview| {
-            crate::app::media_permission::install(&webview, permission_store);
-            crate::app::recovery::install(&webview);
-        }) {
-            eprintln!(
-                "[Pake] Failed to access WebKitGTK for media permissions and recovery: {error}"
-            );
-        }
+    if let Err(error) = window.with_webview(|webview| {
+        crate::app::media_permission::install(&webview);
+        crate::app::recovery::install(&webview);
+    }) {
+        eprintln!("[Pake] Failed to access WebKitGTK for media permissions and recovery: {error}");
     }
 
     // Every webview passes here, popups included, whose content controller

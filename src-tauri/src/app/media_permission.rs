@@ -4,20 +4,10 @@
 //! the embedder answers its `permission-request` signal, and neither wry nor
 //! Pake did for screen share or geolocation (and screen share previously fell
 //! into the microphone label). Linux has no system prompt for this as macOS
-//! and WebView2 do, so Pake asks once per site and permission kind.
-//!
-//! Outside incognito mode, granted camera, microphone, and geolocation answers
-//! are saved under `app_data_dir/media-permissions.json` so subsequent launches
-//! remember them. Denials stay in memory for the current run only so users are
-//! never locked out without a settings UI, and screen sharing always asks once
-//! per run.
+//! and WebView2 do, so Pake asks once per site, permission kind, and run.
 
 use crate::util::UiLanguage;
-use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
-
-#[cfg(any(target_os = "linux", test))]
-pub const STORE_FILE: &str = "media-permissions.json";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PermissionKind {
@@ -53,9 +43,10 @@ impl PermissionKind {
 }
 
 #[cfg(target_os = "linux")]
-pub fn install(webview: &tauri::webview::PlatformWebview, store_path: Option<std::path::PathBuf>) {
+pub fn install(webview: &tauri::webview::PlatformWebview) {
     use gtk::prelude::*;
-    use std::cell::{Cell, RefCell};
+    use std::cell::RefCell;
+    use std::collections::HashMap;
     use webkit2gtk::glib::translate::ToGlibPtr;
     use webkit2gtk::{
         DeviceInfoPermissionRequest, GeolocationPermissionRequest, PermissionRequestExt,
@@ -64,21 +55,8 @@ pub fn install(webview: &tauri::webview::PlatformWebview, store_path: Option<std
     };
 
     thread_local! {
-        /// The answers given in this run (plus saved grants), by host and permission kind.
+        /// The answers given in this run, by host and permission kind.
         static ANSWERS: RefCell<HashMap<String, bool>> = RefCell::new(HashMap::new());
-        static LOADED: Cell<bool> = const { Cell::new(false) };
-    }
-
-    if let Some(path) = store_path.as_deref() {
-        if !LOADED.replace(true) {
-            let saved = load_saved_answers(path);
-            ANSWERS.with(|answers| {
-                let mut answers = answers.borrow_mut();
-                for (key, allowed) in saved {
-                    answers.entry(key).or_insert(allowed);
-                }
-            });
-        }
     }
 
     fn answer(request: &webkit2gtk::PermissionRequest, allowed: bool) {
@@ -110,7 +88,7 @@ pub fn install(webview: &tauri::webview::PlatformWebview, store_path: Option<std
         context.set_spell_checking_enabled(true);
     }
 
-    gtk_webview.connect_permission_request(move |webview, request| {
+    gtk_webview.connect_permission_request(|webview, request| {
         let host = webview
             .uri()
             .and_then(|uri| tauri::Url::parse(uri.as_str()).ok())
@@ -164,10 +142,9 @@ pub fn install(webview: &tauri::webview::PlatformWebview, store_path: Option<std
         dialog.add_button(deny, gtk::ResponseType::Reject);
         dialog.add_button(allow, gtk::ResponseType::Accept);
         let request = request.clone();
-        let persist_path = store_path.clone();
         // The request is answered once: destroying the dialog raises no second response, where
         // close() would send a delete-event and with it another one.
-        let answered = Cell::new(false);
+        let answered = std::cell::Cell::new(false);
         dialog.connect_response(move |dialog, response| {
             if answered.replace(true) {
                 return;
@@ -179,13 +156,6 @@ pub fn install(webview: &tauri::webview::PlatformWebview, store_path: Option<std
             ) {
                 let allowed = response == gtk::ResponseType::Accept;
                 ANSWERS.with(|answers| answers.borrow_mut().insert(key.clone(), allowed));
-                if should_persist(&host, kind, allowed) {
-                    if let Some(path) = persist_path.as_deref() {
-                        if let Err(error) = save_answer(path, &key, allowed) {
-                            eprintln!("[Pake] Could not save media permissions: {error}");
-                        }
-                    }
-                }
                 answer(&request, allowed);
             } else {
                 request.deny();
@@ -243,65 +213,6 @@ pub fn has_gstreamer_isobmff_plugin() -> bool {
     }
     let refs: Vec<&Path> = dirs.iter().map(std::path::PathBuf::as_path).collect();
     dirs_have_isobmff_plugin(&refs)
-}
-
-pub(crate) fn should_persist(host: &str, kind: PermissionKind, allowed: bool) -> bool {
-    allowed && !host.is_empty() && kind != PermissionKind::Screen
-}
-
-fn is_valid_saved_entry(key: &str, allowed: bool) -> bool {
-    if !allowed {
-        return false;
-    }
-    matches!(
-        key.rsplit_once('|'),
-        Some((host, suffix))
-            if !host.is_empty() && matches!(suffix, "11" | "01" | "10" | "location")
-    )
-}
-
-pub(crate) fn load_saved_answers(path: &Path) -> HashMap<String, bool> {
-    let raw = match std::fs::read_to_string(path) {
-        Ok(raw) => raw,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return HashMap::new(),
-        Err(error) => {
-            eprintln!("[Pake] Could not read saved media permissions: {error}");
-            return HashMap::new();
-        }
-    };
-    let parsed: HashMap<String, bool> = match serde_json::from_str(&raw) {
-        Ok(parsed) => parsed,
-        Err(error) => {
-            eprintln!("[Pake] Could not read saved media permissions: {error}");
-            return HashMap::new();
-        }
-    };
-    parsed
-        .into_iter()
-        .filter(|(key, allowed)| is_valid_saved_entry(key, *allowed))
-        .collect()
-}
-
-pub(crate) fn save_answer(path: &Path, key: &str, allowed: bool) -> std::io::Result<()> {
-    if !is_valid_saved_entry(key, allowed) {
-        return Ok(());
-    }
-    let mut saved: BTreeMap<String, bool> = load_saved_answers(path).into_iter().collect();
-    saved.insert(key.to_string(), allowed);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    let content = serde_json::to_string_pretty(&saved).map_err(std::io::Error::other)?;
-    let temp_path = path.with_extension(format!("json.tmp.{}", std::process::id()));
-    if let Err(error) = std::fs::write(&temp_path, content) {
-        let _ = std::fs::remove_file(&temp_path);
-        return Err(error);
-    }
-    if let Err(error) = std::fs::rename(&temp_path, path) {
-        let _ = std::fs::remove_file(&temp_path);
-        return Err(error);
-    }
-    Ok(())
 }
 
 pub(crate) fn answer_key_for_kind(host: &str, kind: PermissionKind) -> String {
@@ -491,65 +402,6 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
-    }
-
-    #[test]
-    fn persists_only_allowed_non_screen_permissions_for_named_hosts() {
-        for kind in [
-            PermissionKind::Microphone,
-            PermissionKind::Camera,
-            PermissionKind::CameraAndMicrophone,
-            PermissionKind::Location,
-        ] {
-            assert!(should_persist("example.com", kind, true));
-            assert!(!should_persist("example.com", kind, false));
-            assert!(!should_persist("", kind, true));
-        }
-        assert!(!should_persist("example.com", PermissionKind::Screen, true));
-        assert!(!should_persist(
-            "example.com",
-            PermissionKind::Screen,
-            false
-        ));
-    }
-
-    #[test]
-    fn saved_permissions_round_trip_and_filter_invalid_entries() {
-        let dir = TempDir::new("store");
-        let file = dir.path().join("nested").join(STORE_FILE);
-
-        assert!(load_saved_answers(&file).is_empty());
-
-        save_answer(&file, "example.com|10", true).unwrap();
-        save_answer(&file, "example.com|location", true).unwrap();
-        save_answer(&file, "example.com|screen", true).unwrap();
-        save_answer(&file, "example.com|01", false).unwrap();
-        save_answer(&file, "|10", true).unwrap();
-
-        let loaded = load_saved_answers(&file);
-        assert_eq!(loaded.len(), 2);
-        assert_eq!(loaded.get("example.com|10"), Some(&true));
-        assert_eq!(loaded.get("example.com|location"), Some(&true));
-
-        // Invalid entries written externally are filtered out on load.
-        std::fs::write(
-            &file,
-            r#"{
-                "example.com|11": true,
-                "example.com|screen": true,
-                "example.com|01": false,
-                "|10": true,
-                "example.com|unknown": true
-            }"#,
-        )
-        .unwrap();
-        let filtered = load_saved_answers(&file);
-        assert_eq!(filtered.len(), 1);
-        assert_eq!(filtered.get("example.com|11"), Some(&true));
-
-        // Corrupt JSON falls back to an empty map without panicking.
-        std::fs::write(&file, "{not valid json").unwrap();
-        assert!(load_saved_answers(&file).is_empty());
     }
 
     #[test]
