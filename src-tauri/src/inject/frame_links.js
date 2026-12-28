@@ -20,7 +20,7 @@
       const url = new URL(rawUrl, document.baseURI);
       if (!["http:", "https:", "mailto:", "tel:"].includes(url.protocol))
         return null;
-      if (window.isAuthPopup(url.href, name)) return null;
+      if (window.isAuthPopup(url.href, name, config.url)) return null;
       if (isInternalUrl(url.href, config.url)) return null;
       return url.href;
     } catch (error) {
@@ -41,7 +41,7 @@
     try {
       const url = new URL(raw, document.baseURI);
       if (!["http:", "https:"].includes(url.protocol)) return null;
-      if (window.isAuthPopup(url.href, name)) return url.href;
+      if (window.isAuthPopup(url.href, name, config.url)) return url.href;
       if (config.new_window !== true && isInternalUrl(url.href, config.url))
         return url.href;
     } catch (error) {
@@ -81,7 +81,7 @@
   document.addEventListener(
     "click",
     (event) => {
-      const anchor = event.target?.closest?.("a[href]");
+      const anchor = findEventAnchor(event, "a[href]");
       if (!anchor || anchor.hasAttribute("download")) return;
       // Named browsing contexts may be part of the page's own frame layout.
       if (anchor.target && !["_blank", "_new", "_self"].includes(anchor.target))

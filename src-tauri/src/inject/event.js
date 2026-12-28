@@ -967,7 +967,122 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  const isInternalUrl = (url) => matchesInternalUrl(url, window.location.href);
+  const isInternalUrl = (url) =>
+    matchesInternalUrl(
+      url,
+      topWindow
+        ? window.location.href
+        : window.pakeConfig?.url || window.location.href,
+    );
+
+  // Preview a plain click only. The new-tab targets are routed before media
+  // and download handling in detectAnchorElementClick, not after it.
+  if (topWindow && !forceInternalNavigation) {
+    let timer, hint, observer, pointerY;
+    const dismiss = () => {
+      if (!timer && !hint) return;
+      clearTimeout(timer);
+      observer?.disconnect();
+      if (hint?.parentNode) hint.remove();
+      hint = observer = timer = undefined;
+    };
+    const positionHint = () => {
+      const nearBottom =
+        pointerY >= window.innerHeight - hint.offsetHeight - 24;
+      if (nearBottom === (hint.style.bottom === "auto")) return;
+      hint.style.bottom = nearBottom ? "auto" : "12px";
+      hint.style.top = nearBottom ? "12px" : "auto";
+    };
+    const show = (anchor) => {
+      timer = undefined;
+      if (!anchor.isConnected || !document.body || document.hidden) return;
+      if (shouldBypassPakeLinkHandling(anchor.getAttribute("href"))) return;
+      let url;
+      try {
+        url = new URL(anchor.href);
+      } catch {
+        return;
+      }
+      if (!["http:", "https:"].includes(url.protocol)) return;
+      if (anchor.target !== "_blank" && anchor.target !== "_new") {
+        if (anchor.target && anchor.target !== "_self") return;
+        if (
+          isDownloadRequired(url.href, anchor) ||
+          isPreviewableMedia(url.href)
+        )
+          return;
+      }
+      if (window.isAuthLink(url.href) || isInternalUrl(url.href)) return;
+      // Only the origin: a path, query, or fragment may carry a private link.
+      hint = document.createElement("div");
+      hint.textContent = url.origin;
+      hint.setAttribute("aria-hidden", "true");
+      hint.style.cssText =
+        'all:initial;position:fixed;left:12px;bottom:12px;z-index:2147483647;pointer-events:none;user-select:none;box-sizing:border-box;max-width:calc(100vw - 24px);overflow-wrap:anywhere;direction:ltr;padding:5px 10px;border-radius:9px;background:rgba(28,28,30,.9);color:#fff;font:12px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;box-shadow:0 3px 12px rgba(0,0,0,.15);';
+      document.body.appendChild(hint);
+      positionHint();
+      const { target, download } = anchor;
+      observer = new MutationObserver(() => {
+        if (
+          !anchor.isConnected ||
+          anchor.href !== url.href ||
+          anchor.target !== target ||
+          anchor.download !== download
+        )
+          dismiss();
+      });
+      // Observe the path to this link, not every mutation in a busy feed.
+      observer.observe(anchor, {
+        attributeFilter: ["href", "target", "download"],
+      });
+      for (
+        let node = anchor.parentNode || anchor.parentElement;
+        node;
+        node = node.parentNode || node.parentElement || node.host
+      )
+        observer.observe(node, { childList: true });
+      if (document.head)
+        observer.observe(document.head, {
+          childList: true,
+          subtree: true,
+          attributeFilter: ["href"],
+        });
+    };
+    document.addEventListener(
+      "pointerover",
+      (event) => {
+        if (event.pointerType !== "mouse" || event.buttons) return;
+        const anchor = findEventAnchor(event, "a[href]");
+        if (!anchor || anchor.contains(event.relatedTarget)) return;
+        dismiss();
+        pointerY = event.clientY;
+        timer = setTimeout(() => show(anchor), 150);
+      },
+      true,
+    );
+    document.addEventListener(
+      "pointermove",
+      (event) => {
+        if (!timer && !hint) return;
+        pointerY = event.clientY;
+        if (hint) positionHint();
+      },
+      true,
+    );
+    document.addEventListener(
+      "pointerout",
+      (event) => {
+        if (!timer && !hint) return;
+        if (findEventAnchor(event, "a[href]")?.contains(event.relatedTarget))
+          return;
+        dismiss();
+      },
+      true,
+    );
+    for (const name of ["pointerdown", "scroll", "blur", "pagehide", "resize"])
+      window.addEventListener(name, dismiss, true);
+    document.addEventListener("visibilitychange", dismiss);
+  }
 
   // An internal target="_blank" link clicked with --new-window, waiting for
   // the page's own handlers to have their say.
@@ -1095,16 +1210,16 @@ document.addEventListener("DOMContentLoaded", () => {
 
   const openMiddleClickedLink = (e) => {
     if (e.button !== 1) return;
-    if (!e.target || typeof e.target.closest !== "function") return;
-    openLinkInBrowser(e, e.target.closest("a"));
+    const anchorElement = findEventAnchor(e, "a");
+    if (!anchorElement) return;
+    openLinkInBrowser(e, anchorElement);
   };
 
   const detectAnchorElementClick = (e) => {
-    // Safety check: ensure e.target exists and is an Element with closest method
-    if (!e.target || typeof e.target.closest !== "function") {
+    const anchorElement = findEventAnchor(e, "a");
+    if (!anchorElement) {
       return;
     }
-    const anchorElement = e.target.closest("a");
 
     if (anchorElement && nativeDownloadAnchors.has(anchorElement)) return;
 
@@ -1281,9 +1396,12 @@ document.addEventListener("DOMContentLoaded", () => {
             popupUrl,
             window.pakeConfig?.url || window.location.href,
           );
+      const authBaseUrl = topWindow
+        ? window.location.href
+        : window.pakeConfig?.url || window.location.href;
       if (
         /^https?:/i.test(popupUrl) &&
-        (window.isAuthPopup(popupUrl, name) ||
+        (window.isAuthPopup(popupUrl, name, authBaseUrl) ||
           (!window.pakeConfig?.new_window && ownSite))
       ) {
         // Straight to its address, as a browser opens it: the native handler
@@ -1299,7 +1417,19 @@ document.addEventListener("DOMContentLoaded", () => {
     // Every other sign-in window.open: no size, noopener, a _self target, a
     // popup the engine refused, and all of them on Linux. macOS and Linux
     // continue in the current window, Windows asks for a native popup first.
-    if (window.isAuthPopup(url, name)) {
+    let resolvedOpenUrl = url;
+    try {
+      resolvedOpenUrl = new URL(
+        url,
+        window.location.origin + window.location.pathname,
+      ).href;
+    } catch (error) {
+      resolvedOpenUrl = url;
+    }
+    const openAuthBaseUrl = topWindow
+      ? window.location.href
+      : window.pakeConfig?.url || window.location.href;
+    if (window.isAuthPopup(resolvedOpenUrl, name, openAuthBaseUrl)) {
       try {
         const baseUrl = window.location.origin + window.location.pathname;
         const absoluteUrl = new URL(url, baseUrl).href;

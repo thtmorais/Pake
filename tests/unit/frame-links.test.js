@@ -221,6 +221,26 @@ describe("subframe external links", () => {
     ]);
   });
 
+  it("refuses a third-party iframe using auth window names to open its own host in-app", () => {
+    const frame = loadFrame();
+    frame.window.location.href = "https://ads.evil.example/embed";
+    frame.document.baseURI = "https://ads.evil.example/embed";
+    expect(
+      frame.window.open(
+        "https://phish.evil.example/prompt",
+        "login",
+        "width=480,height=640",
+      ),
+    ).toBeNull();
+    expect(frame.nativeOpen).not.toHaveBeenCalled();
+    expect(frame.messages).toEqual([
+      {
+        type: "pake:frame-external-link",
+        url: "https://phish.evil.example/prompt",
+      },
+    ]);
+  });
+
   it("keeps an unsized named target on the native route", () => {
     const frame = loadFrame();
     frame.window.open("https://outside.example/article", "details");
@@ -251,6 +271,31 @@ describe("subframe external links", () => {
     anchor.target = "details-frame";
     frame.listeners.click(event);
     expect(frame.messages).toHaveLength(1);
+  });
+
+  it("finds external anchors inside open Shadow DOM via composedPath", () => {
+    const frame = loadFrame();
+    const anchor = {
+      target: "_blank",
+      matches: (sel) => sel === "a[href]",
+      hasAttribute: () => false,
+      getAttribute: () => "https://outside.example/shadow",
+    };
+    const host = { closest: () => null, matches: () => false };
+    const event = {
+      target: host,
+      composedPath: () => [anchor, host],
+      preventDefault: vi.fn(),
+      stopImmediatePropagation: vi.fn(),
+    };
+    frame.listeners.click(event);
+    expect(event.preventDefault).toHaveBeenCalledOnce();
+    expect(frame.messages).toEqual([
+      {
+        type: "pake:frame-external-link",
+        url: "https://outside.example/shadow",
+      },
+    ]);
   });
 });
 

@@ -30,6 +30,21 @@ describe("auth SSO patterns", () => {
   it("matches enterprise SSO providers and endpoints", () => {
     expect(isAuthLink("https://mycompany.okta.com/app/sign-on")).toBe(true);
     expect(isAuthLink("https://acme.onelogin.com/login")).toBe(true);
+    expect(
+      isAuthLink("https://acme.cloudflareaccess.com/cdn-cgi/access/login/app"),
+    ).toBe(true);
+    expect(
+      isAuthLink("https://api-1234abcd.duosecurity.com/frame/v4/auth"),
+    ).toBe(true);
+    expect(
+      isAuthLink(
+        "https://contoso.b2clogin.com/contoso.onmicrosoft.com/oauth2/v2.0/authorize",
+      ),
+    ).toBe(true);
+    expect(isAuthLink("https://auth.pingone.com/env/as/authorize")).toBe(true);
+    expect(
+      isAuthLink("https://sso.pingidentity.com/as/authorization.oauth2"),
+    ).toBe(true);
     expect(isAuthLink("https://idp.example.com/saml/acs")).toBe(true);
     expect(isAuthLink("https://idp.example.com/sso/redirect")).toBe(true);
     expect(isAuthLink("https://fs.example.com/adfs/ls/?wa=wsignin1.0")).toBe(
@@ -72,6 +87,12 @@ describe("auth SSO patterns", () => {
 
   it("does not flag look-alike provider suffix hosts", () => {
     expect(isAuthLink("https://okta.com.evil.test/app")).toBe(false);
+    expect(isAuthLink("https://cloudflareaccess.com.evil.test/app")).toBe(
+      false,
+    );
+    expect(isAuthLink("https://duosecurity.com.evil.test/frame")).toBe(false);
+    expect(isAuthLink("https://www.duosecurity.com/pricing")).toBe(false);
+    expect(isAuthLink("https://www.pingidentity.com/en.html")).toBe(false);
   });
 
   it("treats known auth window names as popups for blank or same-site URLs only", () => {
@@ -224,5 +245,30 @@ describe("auth SSO patterns", () => {
         "https://www.facebook.com/checkpoint/start/?ip=1.2.3.4&cookie=abc",
       ),
     ).toBe(false);
+  });
+
+  it("never treats a third-party subframe origin as the packaged app site", () => {
+    const subframe = loadAuthHelpers();
+    subframe.top = {};
+    subframe.location.href = "https://ads.evil.example/frame";
+    subframe.pakeConfig = { url: "https://example.com/app" };
+
+    expect(
+      subframe.isAuthPopup("https://phish.evil.example/any", "login"),
+    ).toBe(false);
+    expect(
+      subframe.isAuthPopup("https://ads.evil.example/login", "_blank"),
+    ).toBe(false);
+    expect(subframe.isAuthLink("https://ads.evil.example/signin")).toBe(false);
+    // Packaged site and real OAuth providers remain recognized inside subframes.
+    expect(subframe.isAuthPopup("https://id.example.com/auth", "login")).toBe(
+      true,
+    );
+    expect(
+      subframe.isAuthPopup(
+        "https://accounts.google.com/o/oauth2/auth",
+        "google-auth",
+      ),
+    ).toBe(true);
   });
 });

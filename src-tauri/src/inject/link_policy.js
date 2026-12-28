@@ -76,6 +76,19 @@ const MULTI_PART_PUBLIC_SUFFIXES = [
 function getRootDomain(hostname) {
   const normalized = String(hostname || "").toLowerCase();
   if (!normalized) return "";
+  if (normalized.includes(":") || /^[0-9.]+$/.test(normalized))
+    return normalized;
+  // Use the runtime's PSL result for the app. Foreign redirects still need a
+  // domain when the CLI is running without a configured web address.
+  const domain = window.pakeConfig?.app_domain;
+  if (domain === null) {
+    const host = new URL(window.pakeConfig.url).hostname;
+    if (normalized === host || normalized.endsWith("." + host))
+      return normalized;
+  }
+  if (domain && (normalized === domain || normalized.endsWith("." + domain))) {
+    return domain;
+  }
   const parts = normalized.split(".").filter(Boolean);
   if (parts.length <= 1) return normalized;
   const lastTwo = parts.slice(-2).join(".");
@@ -109,11 +122,33 @@ function createInternalUrlMatcher(pattern) {
   };
 }
 
+// Walk the composed event path so links inside an open Shadow DOM (such as
+// Web Components or browser extensions) are found even after DOM event
+// retargeting replaces event.target with the shadow host.
+function findEventAnchor(event, selector = "a") {
+  const path =
+    typeof event?.composedPath === "function" ? event.composedPath() : null;
+  if (Array.isArray(path)) {
+    for (const node of path) {
+      if (
+        node &&
+        typeof node.matches === "function" &&
+        node.matches(selector)
+      ) {
+        return node;
+      }
+    }
+  }
+  return event?.target && typeof event.target.closest === "function"
+    ? event.target.closest(selector)
+    : null;
+}
+
 // Protocol links may represent a web app's compose/contact menu. Let target
 // and document handlers cancel them before falling back to the system app.
 function handleProtocolLinkClick(event, openExternal) {
   if (event.defaultPrevented) return;
-  const anchor = event.target?.closest?.("a[href]");
+  const anchor = findEventAnchor(event, "a[href]");
   if (!anchor || anchor.hasAttribute("download")) return;
   if (anchor.target && !["_blank", "_new", "_self"].includes(anchor.target))
     return;
